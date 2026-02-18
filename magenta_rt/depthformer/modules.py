@@ -294,19 +294,28 @@ class TemporalDecoderStack(nn.Module):
           :, :, 1, :
       ]
 
-    # Run temporal decoder stack
-    temporal_context = self.temporal_decoder(
-        temporal_embedded_inputs,
-        encoded=encoded,
-        decoder_mask=decoder_mask,
-        encoder_decoder_mask=encoder_decoder_mask,
-        logit_mask=logit_mask,
-        enable_dropout=enable_dropout,
-        decode=decode,
-        max_decode_length=max_decode_length,
-        prefill=prefill,
-        prefill_lengths=prefill_lengths,
-    )
+    # Run temporal decoder stack.
+    # We apply layers explicitly so we can expose per-layer activations.
+    temporal_context = temporal_embedded_inputs
+    for layer_idx, layer in enumerate(self.layers):
+      temporal_context = layer(
+          temporal_context,
+          encoded=encoded,
+          decoder_mask=decoder_mask,
+          encoder_decoder_mask=encoder_decoder_mask,
+          logit_mask=logit_mask,
+          enable_dropout=enable_dropout,
+          decode=decode,
+          max_decode_length=max_decode_length,
+          prefill=prefill,
+          prefill_lengths=prefill_lengths,
+      )
+      if not decode and not prefill:
+        self.sow(
+            'intermediates',
+            f'temporal_layers_{layer_idx}',
+            temporal_context,
+        )
     return temporal_context
 
 
@@ -793,8 +802,9 @@ class PeriodicCallableTemporalDecoder(nn.Module):
       rngs = {}
     if not decode and not prefill:
       # This is the default train-time behaviour.
-      # Run the module with empty cache
-      return self._module.apply(
+      # Run the module with empty cache and capture layer outputs so they can
+      # be surfaced from the parent module's intermediates collection.
+      y, module_variables = self._module.apply(
           {'params': params, 'params_axes': params_axes, 'cache': {}},
           embedded_inputs,
           encoded=encoder_outputs,
@@ -805,7 +815,40 @@ class PeriodicCallableTemporalDecoder(nn.Module):
           decode=False,
           max_decode_length=max_decode_length,
           rngs=rngs,
+          capture_intermediates=(
+              lambda mdl, _: isinstance(mdl, t5_architecture.DecoderLayer)
+          ),
+          mutable=['intermediates'],
       )
+      module_intermediates = module_variables.get('intermediates', {})
+      temporal_layer_outputs = {}
+
+      def _collect_layer_outputs(subtree, prefix=()):
+        if isinstance(subtree, Mapping):
+          for k, v in subtree.items():
+            _collect_layer_outputs(v, prefix + (str(k),))
+          return
+        layer_idx = None
+        for part in prefix:
+          if part.startswith('layers_'):
+            try:
+              layer_idx = int(part.split('_', maxsplit=1)[1])
+            except ValueError:
+              layer_idx = None
+            break
+        if layer_idx is None:
+          return
+        value = subtree[-1] if isinstance(subtree, (tuple, list)) else subtree
+        temporal_layer_outputs[layer_idx] = value
+
+      _collect_layer_outputs(module_intermediates)
+      for layer_idx in sorted(temporal_layer_outputs):
+        self.sow(
+            'intermediates',
+            f'temporal_layers_{layer_idx}',
+            temporal_layer_outputs[layer_idx],
+        )
+      return y
 
     # Check if we have already initialized the counter in cache.
     is_initialized = self.has_variable('cache', 'call_counter')

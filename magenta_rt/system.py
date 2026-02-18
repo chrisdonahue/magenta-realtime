@@ -552,8 +552,8 @@ class MagentaRTT5X(MagentaRTBase):
     return device_params
 
   @functools.cached_property
-  def _llm(self) -> Callable:  # pylint: disable=g-bare-generic
-    """Loads the t5x.InteractiveModel."""
+  def _llm_artifacts(self) -> dict[str, object]:
+    """Loads and caches inference artifacts for the t5x model."""
     if self._checkpoint_dir is None:
       if self._tag == "base":
         path = "checkpoints/llm_base_x4286_c1860k.tar"
@@ -572,7 +572,7 @@ class MagentaRTT5X(MagentaRTBase):
             model_parallel_submesh=model_parallel_submesh,
         )
     )
-    return model.get_infer_fn(
+    infer_fn = model.get_infer_fn(
         interactive_model=interactive_model,
         partitioner=partitioner,
         batch_size=batch_size,
@@ -581,6 +581,22 @@ class MagentaRTT5X(MagentaRTBase):
         default_temperature=self._temperature,
         default_topk=self._topk,
     )
+    return {
+        "task_feature_lengths": task_feature_lengths,
+        "partitioner": partitioner,
+        "interactive_model": interactive_model,
+        "infer_fn": infer_fn,
+    }
+
+  @property
+  def _llm(self) -> Callable:  # pylint: disable=g-bare-generic
+    """Returns compiled inference callable."""
+    return self._llm_artifacts["infer_fn"]  # type: ignore[return-value]
+
+  @property
+  def _interactive_model(self):
+    """Returns the backing t5x.InteractiveModel."""
+    return self._llm_artifacts["interactive_model"]
 
   def warm_start(self):
     """Warm starts the system by generating a chunk."""

@@ -59,7 +59,7 @@ if ! [[ "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HOST_MAGENTA_RT_DIR="${SCRIPT_DIR}/magenta_rt"
+HOST_MAGENTA_RT_DIR="$(cd "${SCRIPT_DIR}/../magenta_rt" && pwd)"
 HOST_CACHE_DIR="${HOME}/.cache/magenta_rt"
 IMAGE_NAME="${IMAGE_NAME:-magenta-rt-vscode}"
 
